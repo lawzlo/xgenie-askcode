@@ -1,3 +1,4 @@
+import type { FunctionDeclaration } from '@google/genai'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import { glob } from 'glob'
@@ -155,12 +156,11 @@ export async function grepContent(
   return results
 }
 
-// Tool definitions for Claude
-export const toolDefinitions = [
+export const toolDefinitions: FunctionDeclaration[] = [
   {
     name: 'read_file',
     description: 'Read the contents of a file in the codebase. Use this to understand what a specific file does.',
-    input_schema: {
+    parametersJsonSchema: {
       type: 'object' as const,
       properties: {
         file_path: {
@@ -174,7 +174,7 @@ export const toolDefinitions = [
   {
     name: 'list_directory',
     description: 'List files and directories in a given path. Use this to explore the project structure.',
-    input_schema: {
+    parametersJsonSchema: {
       type: 'object' as const,
       properties: {
         path: {
@@ -188,7 +188,7 @@ export const toolDefinitions = [
   {
     name: 'search_files',
     description: 'Search for files matching a glob pattern. Use this to find files by name or extension.',
-    input_schema: {
+    parametersJsonSchema: {
       type: 'object' as const,
       properties: {
         pattern: {
@@ -202,7 +202,7 @@ export const toolDefinitions = [
   {
     name: 'grep',
     description: 'Search for text content within files. Use this to find where specific functions, classes, or terms are used.',
-    input_schema: {
+    parametersJsonSchema: {
       type: 'object' as const,
       properties: {
         search_term: {

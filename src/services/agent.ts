@@ -1,8 +1,8 @@
-import Anthropic from '@anthropic-ai/sdk'
+import type { Part } from '@google/genai'
+import { geminiAnswer, geminiMessage, generateAgentTurn, generateQuestions } from '../lib/gemini'
 import type { Project, AskResponse, Message } from '../types'
 import { supabase } from '../lib/supabase'
 import {
-  toolDefinitions,
   readFile,
   listDirectory,
   searchFiles,
@@ -52,8 +52,6 @@ export type StreamEvent =
   | { type: 'status'; message: string }
   | { type: 'step_complete'; message: string }
   | { type: 'complete'; data: AskResponse }
-
-const client = new Anthropic()
 
 // Base prompt shared by all access levels
 const BASE_PROMPT = `You are a product expert helping users understand a software product by exploring its codebase.
@@ -192,130 +190,10 @@ export async function askQuestion(
   question: string,
   context: AskQuestionContext
 ): Promise<AskResponse> {
-  const { userId, userEmail, teamId } = context
-  const filesRead: string[] = []
-
-  // Get user's access level for this team
-  const accessLevel = await getUserAccessLevel(teamId, userId)
-  const systemPrompt = getSystemPrompt(accessLevel)
-
-  // Load conversation history from database
-  const history = await getConversationHistory(project.id, userId)
-
-  // Build messages array from conversation history
-  const apiMessages: Anthropic.MessageParam[] = []
-
-  // Add conversation history
-  for (const msg of history) {
-    apiMessages.push({ role: 'user', content: msg.question })
-    apiMessages.push({ role: 'assistant', content: msg.answer })
+  for await (const event of askQuestionStream(project, question, context)) {
+    if (event.type === 'complete') return event.data
   }
-
-  // Add current question
-  const currentQuestion = history.length === 0
-    ? `Project: ${project.name}\n\nQuestion: ${question}`
-    : question
-
-  apiMessages.push({ role: 'user', content: currentQuestion })
-
-  let response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 16384,
-    system: systemPrompt,
-    tools: toolDefinitions,
-    messages: apiMessages
-  })
-
-  // Agentic loop - keep processing until we get a final answer
-  while (response.stop_reason === 'tool_use') {
-    const assistantMessage: Anthropic.MessageParam = {
-      role: 'assistant',
-      content: response.content
-    }
-    apiMessages.push(assistantMessage)
-
-    const toolResults: Anthropic.ToolResultBlockParam[] = []
-
-    for (const block of response.content) {
-      if (block.type === 'tool_use') {
-        const result = await executeTool(
-          project.workspacePath,
-          block.name,
-          block.input as Record<string, string>,
-          filesRead
-        )
-
-        toolResults.push({
-          type: 'tool_result',
-          tool_use_id: block.id,
-          content: result
-        })
-      }
-    }
-
-    apiMessages.push({
-      role: 'user',
-      content: toolResults
-    })
-
-    response = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 16384,
-      system: systemPrompt,
-      tools: toolDefinitions,
-      messages: apiMessages
-    })
-  }
-
-  // Extract final text response
-  const textBlocks = response.content.filter(
-    (block): block is Anthropic.TextBlock => block.type === 'text'
-  )
-  const answer = textBlocks.map(b => b.text).join('\n')
-
-  // Save to database
-  const uniqueFilesRead = [...new Set(filesRead)]
-  const { data: insertedConversation, error } = await supabase
-    .from('conversations')
-    .insert({
-      project_id: project.id,
-      user_id: userId,
-      question,
-      answer,
-      files_read: uniqueFilesRead
-    })
-    .select('id')
-    .single()
-
-  if (error) {
-    console.error('Failed to save conversation:', error)
-  }
-
-  // Log audit entry
-  await logAudit({
-    teamId,
-    userId,
-    userEmail,
-    action: 'ask_question',
-    resourceType: 'conversation',
-    resourceId: insertedConversation?.id,
-    metadata: {
-      project_name: project.name,
-      question,
-      files_read_count: uniqueFilesRead.length
-    }
-  })
-
-  // Generate follow-up suggestions
-  const followUpSuggestions = await generateFollowUpSuggestions(project.name, question, answer)
-
-  return {
-    id: insertedConversation?.id,
-    answer,
-    filesRead: uniqueFilesRead,
-    conversationLength: history.length + 1,
-    followUpSuggestions
-  }
+  throw new Error('The question finished without an answer')
 }
 
 async function generateFollowUpSuggestions(
@@ -324,31 +202,16 @@ async function generateFollowUpSuggestions(
   answer: string
 ): Promise<string[]> {
   try {
-    const response = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 300,
-      messages: [
-        {
-          role: 'user',
-          content: `Based on this Q&A about "${projectName}", suggest 3 short follow-up questions (under 40 chars each) the user might ask next.
+    return await generateQuestions(`Based on this Q&A about "${projectName}", suggest 3 short follow-up questions (under 40 chars each) the user might ask next.
 
 Question: ${question}
 Answer: ${answer.slice(0, 500)}...
 
-Return ONLY a JSON array of 3 strings. Example: ["How do users log in?", "What data is stored?", "How are errors handled?"]`
-        }
-      ]
-    })
-
-    const text = response.content[0].type === 'text' ? response.content[0].text : ''
-    const parsed = JSON.parse(text.trim())
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.slice(0, 3)
-    }
+Return a JSON array of 3 strings.`, 3)
   } catch (err) {
     console.error('Failed to generate follow-up suggestions:', err)
+    return []
   }
-  return []
 }
 
 export async function* askQuestionStream(
@@ -367,98 +230,47 @@ export async function* askQuestionStream(
   // Load conversation history from database
   const history = await getConversationHistory(project.id, userId)
 
-  // Build messages array from conversation history
-  const apiMessages: Anthropic.MessageParam[] = []
-
-  // Add conversation history
-  for (const msg of history) {
-    apiMessages.push({ role: 'user', content: msg.question })
-    apiMessages.push({ role: 'assistant', content: msg.answer })
-  }
-
-  // Add current question
-  const currentQuestion = history.length === 0
+  const messages = history.flatMap(msg => [
+    geminiMessage('user', msg.question),
+    geminiMessage('model', msg.answer)
+  ])
+  messages.push(geminiMessage('user', history.length === 0
     ? `Project: ${project.name}\n\nQuestion: ${question}`
-    : question
+    : question))
 
-  apiMessages.push({ role: 'user', content: currentQuestion })
-
-  yield { type: 'status', message: 'Thinking...' }
-
-  let response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 16384,
-    system: systemPrompt,
-    tools: toolDefinitions,
-    messages: apiMessages
-  })
-
-  // Agentic loop - keep processing until we get a final answer
-  while (response.stop_reason === 'tool_use') {
-    const assistantMessage: Anthropic.MessageParam = {
-      role: 'assistant',
-      content: response.content
-    }
-    apiMessages.push(assistantMessage)
-
-    const toolResults: Anthropic.ToolResultBlockParam[] = []
-
-    for (const block of response.content) {
-      if (block.type === 'tool_use') {
-        // Track call count for this tool type
-        toolCallCounts[block.name] = (toolCallCounts[block.name] || 0) + 1
-
-        // Get the status message for this tool
-        const statusMessage = getToolStatusMessage(block.name, toolCallCounts[block.name] - 1)
-
-        // Emit status update (friendly message, no details)
-        yield {
-          type: 'status',
-          message: statusMessage
-        }
-
-        const result = await executeTool(
-          project.workspacePath,
-          block.name,
-          block.input as Record<string, string>,
-          filesRead
-        )
-
-        // Emit step complete event
-        yield {
-          type: 'step_complete',
-          message: statusMessage
-        }
-
-        toolResults.push({
-          type: 'tool_result',
-          tool_use_id: block.id,
-          content: result
-        })
-      }
-    }
-
-    apiMessages.push({
-      role: 'user',
-      content: toolResults
-    })
-
+  let answer: string
+  while (true) {
     yield { type: 'status', message: 'Thinking...' }
 
-    response = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 16384,
-      system: systemPrompt,
-      tools: toolDefinitions,
-      messages: apiMessages
-    })
-  }
+    const turn = await generateAgentTurn(messages, systemPrompt)
+    const parts = turn.parts ?? []
+    const calls = parts.flatMap(part => part.functionCall ? [part.functionCall] : [])
+    if (calls.length === 0) {
+      answer = geminiAnswer(parts)
+      break
+    }
 
-  // Extract final text response
-  const textBlocks = response.content.filter(
-    (block): block is Anthropic.TextBlock => block.type === 'text'
-  )
-  const answer = textBlocks.map(b => b.text).join('\n')
+    // Replay Google's entire model turn to preserve thought signatures on tool calls.
+    messages.push(turn)
+    const results: Part[] = []
+    for (const call of calls) {
+      if (!call.name) throw new Error('Gemini returned an unnamed tool call')
+      toolCallCounts[call.name] = (toolCallCounts[call.name] || 0) + 1
+      const statusMessage = getToolStatusMessage(call.name, toolCallCounts[call.name] - 1)
+
+      yield { type: 'status', message: statusMessage }
+      const args = Object.fromEntries(
+        Object.entries(call.args ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+      )
+      const result = await executeTool(project.workspacePath, call.name, args, filesRead)
+      yield { type: 'step_complete', message: statusMessage }
+
+      results.push({
+        functionResponse: { id: call.id, name: call.name, response: { result } }
+      })
+    }
+    messages.push({ role: 'user', parts: results })
+  }
 
   // Save to database
   const uniqueFilesRead = [...new Set(filesRead)]
@@ -518,8 +330,8 @@ async function executeTool(
     switch (toolName) {
       case 'read_file': {
         const filePath = input.file_path
-        filesRead.push(filePath)
         const content = await readFile(workspacePath, filePath)
+        filesRead.push(filePath)
         return content
       }
 

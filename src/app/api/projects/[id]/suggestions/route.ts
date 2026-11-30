@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server'
-import Anthropic from '@anthropic-ai/sdk'
+import { generateQuestions } from '../../../../../lib/gemini'
 import { getProject } from '../../../../../services/project'
 import { hasTeamAccess } from '../../../../../services/team'
 import { listDirectory } from '../../../../../tools'
@@ -11,8 +11,6 @@ export const dynamic = 'force-dynamic'
 type Params = {
   params: Promise<{ id: string }>
 }
-
-const client = new Anthropic()
 
 export async function GET(request: NextRequest, { params }: Params) {
   try {
@@ -56,34 +54,15 @@ export async function GET(request: NextRequest, { params }: Params) {
 async function generateSuggestions(projectName: string, files: string[]): Promise<string[]> {
   const fileList = files.slice(0, 30).join('\n')
 
-  const response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 500,
-    messages: [
-      {
-        role: 'user',
-        content: `Based on this project, suggest 4 short questions (under 40 characters each) that a non-technical person might ask to understand what this software does.
+  const suggestions = await generateQuestions(`Based on this project, suggest 4 short questions (under 40 characters each) that a non-technical person might ask to understand what this software does.
 
 Project name: ${projectName}
 
 Top-level files/folders:
 ${fileList || '(no files visible)'}
 
-Return ONLY a JSON array of 4 question strings, nothing else. Example:
-["What does this app do?", "How do users sign up?", "What data is stored?", "How are payments handled?"]`
-      }
-    ]
-  })
-
-  try {
-    const text = response.content[0].type === 'text' ? response.content[0].text : ''
-    const parsed = JSON.parse(text.trim())
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.slice(0, 4)
-    }
-  } catch {
-    // Fallback to default suggestions
-  }
+Return a JSON array of 4 question strings.`, 4)
+  if (suggestions.length > 0) return suggestions
 
   return [
     'What does this project do?',

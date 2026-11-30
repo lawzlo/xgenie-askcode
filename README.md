@@ -17,12 +17,12 @@ AskCode lets you have conversations with codebases. Point it at a Git repository
 - "What does this function do?"
 - "How do I add a new API endpoint?"
 
-Under the hood, AskCode uses Claude with an agentic loop to explore the codebase - reading files, searching for patterns, and understanding code structure - before answering your questions.
+Under the hood, AskCode uses Gemini 4 Neon with an agentic loop to explore the codebase - reading files, searching for patterns, and understanding code structure - before answering your questions.
 
 ## Features
 
 - **Git Integration** - Clone any public or private repository (GitHub, GitLab, Gitea, Bitbucket)
-- **AI-Powered Q&A** - Claude analyzes code structure and answers questions in plain language
+- **AI-Powered Q&A** - Gemini 4 Neon analyzes code structure and answers questions in plain language
 - **Team Collaboration** - Invite team members with different access levels
 - **Access Control** - Three tiers: Full (developers), Internal (product), External (support)
 - **Conversation History** - Save and share conversations
@@ -33,9 +33,9 @@ Under the hood, AskCode uses Claude with an agentic loop to explore the codebase
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 22+
 - PostgreSQL (via Supabase)
-- Anthropic API key
+- Google Gemini API key
 
 ### Installation
 
@@ -62,7 +62,7 @@ npm run worker
 
 ```bash
 # Required
-ANTHROPIC_API_KEY=sk-ant-...        # Your Anthropic API key
+GEMINI_API_KEY=...                  # Your Gemini API key
 SUPABASE_URL=https://...            # Supabase project URL
 SUPABASE_ANON_KEY=eyJ...            # Supabase anonymous key
 SUPABASE_SERVICE_ROLE_KEY=eyJ...    # Supabase service role key
@@ -95,11 +95,11 @@ src/
 │   │   └── git-providers/# Git platform OAuth
 │   └── health/           # Health check
 ├── services/
-│   ├── agent.ts          # Claude agentic loop
+│   ├── agent.ts          # Gemini 4 Neon agentic loop
 │   ├── project.ts        # Git operations
 │   ├── team.ts           # Team logic
 │   └── git-provider.ts   # Git platform auth
-├── tools/                # Claude tools (read_file, grep, etc.)
+├── tools/                # Gemini 4 Neon tools (read_file, grep, etc.)
 └── lib/                  # Supabase client
 ```
 
@@ -108,7 +108,7 @@ src/
 1. User adds a Git repository to a project
 2. AskCode clones the repository to a workspace
 3. User asks a question about the codebase
-4. Claude enters an agentic loop:
+4. Gemini 4 Neon enters an agentic loop:
    - Decides which files to read
    - Searches for relevant code
    - Explores the codebase structure
@@ -117,9 +117,9 @@ src/
 
 ### Access Levels
 
-Team members have tiered access that controls what information Claude reveals:
+Team members have tiered access that controls what information Gemini 4 Neon reveals:
 
-| Level | Role | What Claude Reveals |
+| Level | Role | What Gemini 4 Neon Reveals |
 |-------|------|---------------------|
 | 100 | Full/Developer | Everything - code, APIs, third-party integrations |
 | 60 | Internal/Product | Business logic, data flows, no third-party names |
@@ -158,7 +158,7 @@ services:
     volumes:
       - workspaces:/app/workspaces
     environment:
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
       - SUPABASE_URL=${SUPABASE_URL}
       - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}
       - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
@@ -169,7 +169,6 @@ services:
     volumes:
       - workspaces:/app/workspaces
     environment:
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
       - SUPABASE_URL=${SUPABASE_URL}
       - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}
       - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
